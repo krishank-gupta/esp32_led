@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Light Switch</title>
+  <style>
+    body { font-family: sans-serif; max-width: 320px; margin: 40px auto; padding: 0 16px; text-align: center; }
+    input, button { width: 100%; padding: 10px; margin: 5px 0; box-sizing: border-box; font-size: 16px; }
+    #toggle { font-size: 28px; padding: 30px; }
+  </style>
+</head>
+<body>
+  <h1>Light Switch</h1>
+  <form id="login">
+    <input id="host" placeholder="EMQX address" required>
+    <input id="user" placeholder="MQTT username" autocomplete="username" required>
+    <input id="pass" type="password" placeholder="MQTT password" autocomplete="current-password" required>
+    <button>Connect</button>
+  </form>
+  <button id="toggle" disabled>--</button>
+  <p id="info">Not connected</p>
+
+  <script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"></script>
+  <script>
+    const $ = id => document.getElementById(id);
+    let client, state;
+
+    $('login').onsubmit = e => {
+      e.preventDefault();
+      if (client) client.end(true);
+      $('toggle').disabled = true;
+      $('info').textContent = 'Connecting...';
+
+      client = mqtt.connect(`wss://${$('host').value.trim()}:8084/mqtt`, {
+        username: $('user').value,
+        password: $('pass').value
+      });
+
+      client.on('connect', () => {
+        $('info').textContent = 'Waiting for ESP32...';
+        client.subscribe('light/status');
+      });
+
+      client.on('message', (topic, message) => {
+        state = message.toString();
+        $('toggle').disabled = state === 'offline';
+        $('toggle').textContent = state.toUpperCase();
+        $('info').textContent = state === 'offline' ? 'ESP32 is offline' : 'ESP32 is online';
+      });
+
+      client.on('error', err => $('info').textContent = err.message);
+      client.on('close', () => {
+        $('toggle').disabled = true;
+        $('info').textContent = 'Disconnected';
+      });
+    };
+
+    $('toggle').onclick = () =>
+      client.publish('light/set', state === 'on' ? 'off' : 'on', { retain: true });
+  </script>
+</body>
+</html>
