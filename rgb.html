@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LED Strip</title>
+  <style>
+    body { font-family: sans-serif; max-width: 320px; margin: 40px auto; padding: 0 16px; text-align: center; }
+    input, button { width: 100%; padding: 10px; margin: 5px 0; box-sizing: border-box; font-size: 16px; }
+    #toggle { font-size: 28px; padding: 30px; }
+    fieldset { border: 0; padding: 0; margin: 16px 0; }
+    label { display: block; margin-top: 16px; }
+    #color { height: 60px; padding: 4px; }
+  </style>
+</head>
+<body>
+  <h1>LED Strip</h1>
+  <form id="login">
+    <input id="host" placeholder="EMQX address" required>
+    <input id="user" placeholder="MQTT username" autocomplete="username" required>
+    <input id="pass" type="password" placeholder="MQTT password" autocomplete="current-password" required>
+    <button>Connect</button>
+  </form>
+  <fieldset id="controls" disabled>
+    <button id="toggle">--</button>
+    <label>Color <input type="color" id="color" value="#ffffff"></label>
+    <label>Brightness <span id="level">50</span>%
+      <input type="range" id="bright" min="1" max="100" value="50">
+    </label>
+  </fieldset>
+  <p id="info">Not connected</p>
+
+  <script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"></script>
+  <script>
+    const $ = id => document.getElementById(id);
+    let client, on = false;
+
+    $('login').onsubmit = e => {
+      e.preventDefault();
+      if (client) client.end(true);
+      $('controls').disabled = true;
+      $('info').textContent = 'Connecting...';
+
+      client = mqtt.connect(`wss://${$('host').value.trim()}:8084/mqtt`, {
+        username: $('user').value,
+        password: $('pass').value
+      });
+
+      client.on('connect', () => {
+        $('info').textContent = 'Waiting for ESP32...';
+        client.subscribe('light/status');
+      });
+
+      client.on('message', (topic, message) => {
+        const text = message.toString();
+        if (text === 'offline') {
+          $('controls').disabled = true;
+          $('info').textContent = 'ESP32 is offline';
+          return;
+        }
+        const [power, rgb, level] = text.split(',');
+        if (level === undefined) return;
+        on = power === '1';
+        $('toggle').textContent = on ? 'ON' : 'OFF';
+        $('color').value = '#' + rgb;
+        $('bright').value = level;
+        $('level').textContent = level;
+        $('controls').disabled = false;
+        $('info').textContent = 'ESP32 is online';
+      });
+
+      client.on('error', err => $('info').textContent = err.message);
+      client.on('close', () => {
+        $('controls').disabled = true;
+        $('info').textContent = 'Disconnected';
+      });
+    };
+
+    function send(power) {
+      const msg = `${power ? 1 : 0},${$('color').value.slice(1)},${$('bright').value}`;
+      client.publish('light/set', msg, { retain: true });
+    }
+
+    $('toggle').onclick = () => send(!on);
+    $('color').onchange = () => send(on);
+    $('bright').oninput = () => $('level').textContent = $('bright').value;
+    $('bright').onchange = () => send(on);
+  </script>
+</body>
+</html>
