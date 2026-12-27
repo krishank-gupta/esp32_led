@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LCD Studio</title>
+  <style>
+    :root { --bg: #0f1420; --card: #1a2133; --line: #2c3550; --text: #e8ecf5; --muted: #8d98b3; --accent: #5b8cff; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; }
+    main { max-width: 560px; margin: 0 auto; padding: 16px; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    h1 { font-size: 22px; margin: 8px 0; }
+    #info { font-size: 13px; color: var(--muted); text-align: right; }
+    fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+    fieldset:disabled { opacity: .5; }
+    .bezel { background: #14532d; padding: 14px; border-radius: 12px; margin: 12px 0; }
+    canvas { display: block; touch-action: none; }
+    #screen { width: 100%; background: #0b2a8f; border: 6px solid #0a0a0a; border-radius: 6px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 12px 0; }
+    .card p { margin: 0 0 12px; font-size: 14px; color: var(--muted); text-align: center; }
+    #zoom { width: 200px; margin: 0 auto 12px; background: #0b2a8f; border: 8px solid #0b2a8f; border-radius: 8px; box-sizing: content-box; }
+    input[type=text], button { width: 100%; padding: 12px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+    button { cursor: pointer; }
+    button:hover:enabled { border-color: var(--accent); }
+    .row { display: flex; gap: 8px; margin-top: 8px; }
+    #send { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; margin-top: 12px; }
+    .foot { display: flex; justify-content: space-between; align-items: center; font-size: 14px; color: var(--muted); }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>LCD Studio</h1>
+    <span id="info" role="status">Connecting...</span>
+  </header>
+
+  <fieldset id="controls" disabled>
+    <div class="bezel"><canvas id="screen" width="640" height="112"></canvas></div>
+
+    <div class="card">
+      <p>Tap a box on the screen, then draw or type</p>
+      <canvas id="zoom" width="200" height="320"></canvas>
+      <input type="text" id="type" placeholder="Type text here" autocomplete="off" autocapitalize="off">
+      <div class="row">
+        <button id="prev">&#9664; Back</button>
+        <button id="clearCell">Clear box</button>
+        <button id="next">Next &#9654;</button>
+      </div>
+    </div>
+
+    <div class="foot">
+      <b id="count"></b>
+      <label><input type="checkbox" id="live" checked> Live update</label>
+    </div>
+    <div class="row"><button id="clear">Clear screen</button></div>
+    <button id="send">Send to LCD</button>
+  </fieldset>
+</main>
+
+  <script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"></script>
+  <script>
+    // ---- fill these in ----
+    const MQTT_HOST = 'wa2c3727.aka.us-east-1.emqxsl.com';
+    const MQTT_USER = 'public';
+    const MQTT_PASS = 'public';
+
+    const $ = id => document.getElementById(id);
+    let client;
+
+    // Each box is either a text character (string) or 8 rows of 5 bits (array)
+    const cells = Array(32).fill(' ');
+    let selected = 0, painting = false, paint = true;
+    const screen = $('screen').getContext('2d');
+    const zoom = $('zoom').getContext('2d');
+
+    // blank and solid boxes are built into the LCD, so they use no custom slot
+    const isBlank = c => c.every(r => r === 0);
+    const isFull = c => c.every(r => r === 31);
+    const customs = list => [...new Set(list
+      .filter(c => Array.isArray(c) && !isBlank(c) && !isFull(c))
+      .map(c => c.join()))];
+
+    function drawCell(ctx, cell, x, y, size) {
+      if (Array.isArray(cell)) {
+        cell.forEach((bits, r) => {
+          for (let c = 0; c < 5; c++) {
+            ctx.fillStyle = bits & (16 >> c) ? '#eaf4ff' : '#1d3fb0';
+            ctx.fillRect(x + c * size, y + r * size, size - 1, size - 1);
+          }
+        });
+      } else {
+        ctx.fillStyle = '#1d3fb0';
+        ctx.fillRect(x, y, 5 * size - 1, 8 * size - 1);
+        ctx.fillStyle = '#eaf4ff';
+        ctx.font = `${7 * size}px monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(cell, x + 2.5 * size, y + 4 * size);
+      }
+    }
+
+    function render() {
+      screen.clearRect(0, 0, 640, 112);
+      cells.forEach((cell, i) =>
+        drawCell(screen, cell, (i % 16) * 40 + 2, Math.floor(i / 16) * 56 + 4, 7));
+      screen.strokeStyle = '#fc0';
+      screen.lineWidth = 3;
+      screen.strokeRect((selected % 16) * 40 + 1, Math.floor(selected / 16) * 56 + 2, 37, 58 - 6);
+
+      zoom.clearRect(0, 0, 200, 320);
+      drawCell(zoom, cells[selected] === ' ' ? Array(8).fill(0) : cells[selected], 0, 0, 40);
+      $('count').textContent = `Custom drawings used: ${customs(cells).length} of 8`;
+    }
+
+    const changed = () => { render(); if ($('live').checked && client?.connected) sendScreen(); };
+    const select = i => { selected = (i + 32) % 32; render(); };
+
+    function point(e, canvas) {
+      const box = canvas.getBoundingClientRect();
+      return [(e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height];
+    }
+
+    $('screen').onpointerdown = e => {
+      if ($('controls').disabled) return;
+      const [x, y] = point(e, $('screen'));
+      select(Math.min(15, Math.floor(x * 16)) + (y < 0.5 ? 0 : 16));
+    };
+
+    function paintAt(e, start) {
+      const [x, y] = point(e, $('zoom'));
+      const col = Math.floor(x * 5), row = Math.floor(y * 8);
+      if (col < 0 || col > 4 || row < 0 || row > 7) return;
+
+      const cell = Array.isArray(cells[selected]) ? [...cells[selected]] : Array(8).fill(0);
+      const bit = 16 >> col;
+      if (start) paint = !(cell[row] & bit);
+      cell[row] = paint ? cell[row] | bit : cell[row] & ~bit;
+
+      const trial = [...cells];
+      trial[selected] = cell;
+      if (customs(trial).length > 8) {
+        $('info').textContent = 'All 8 custom drawings are used. Clear a box or copy an existing drawing.';
+        return;
+      }
+      cells[selected] = cell;
+      render();
+    }
+
+    $('zoom').onpointerdown = e => {
+      if ($('controls').disabled) return;
+      painting = true;
+      paintAt(e, true);
+    };
+    $('zoom').onpointermove = e => { if (painting) paintAt(e, false); };
+    window.onpointerup = window.onpointercancel = () => {
+      if (painting) { painting = false; changed(); }
+    };
+
+    $('type').oninput = () => {
+      for (const ch of $('type').value) {
+        cells[selected] = /[\x20-\x7e]/.test(ch) ? ch : '?';
+        selected = (selected + 1) % 32;
+      }
+      $('type').value = '';
+      changed();
+    };
+    $('prev').onclick = () => select(selected - 1);
+    $('next').onclick = () => select(selected + 1);
+    $('clearCell').onclick = () => { cells[selected] = ' '; changed(); };
+    $('clear').onclick = () => { cells.fill(' '); selected = 0; changed(); };
+    render();
+
+    const hex = n => n.toString(16).padStart(2, '0');
+
+    function encode() {
+      const glyphs = customs(cells);
+      const screenHex = cells.map(c => {
+        if (!Array.isArray(c)) return hex(c.charCodeAt(0));
+        if (isBlank(c)) return hex(32);
+        if (isFull(c)) return hex(255);
+        return hex(glyphs.indexOf(c.join()));
+      }).join('');
+      const glyphHex = Array.from({ length: 8 }, (_, i) =>
+        (glyphs[i] ? glyphs[i].split(',').map(Number) : Array(8).fill(0)).map(hex).join('')
+      ).join('');
+      return 'S' + screenHex + glyphHex;
+    }
+
+    // ---- MQTT ----
+    function sendScreen() {
+      $('info').textContent = 'Sending...';
+      client.publish('lcd/set', encode(), { retain: true });
+    }
+    $('send').onclick = sendScreen;
+
+    client = mqtt.connect(`wss://${MQTT_HOST}:8084/mqtt`, {
+      username: MQTT_USER,
+      password: MQTT_PASS
+    });
+    client.on('connect', () => {
+      $('info').textContent = 'Waiting for ESP32...';
+      client.subscribe(['lcd/status', 'lcd/ack']);
+    });
+    client.on('message', (topic, message) => {
+      if (topic === 'lcd/ack') { $('info').textContent = 'Shown on LCD'; return; }
+      const online = message.toString() === 'online';
+      $('controls').disabled = !online;
+      $('info').textContent = online ? 'ESP32 is online' : 'ESP32 is offline';
+    });
+    client.on('error', err => $('info').textContent = err.message);
+    client.on('close', () => {
+      $('controls').disabled = true;
+      $('info').textContent = 'Disconnected';
+    });
+  </script>
+</body>
+</html>
